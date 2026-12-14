@@ -176,77 +176,93 @@ plist."
         (push (list :authenticating auth) obs-websocket-messages))
       (obs-websocket-send-identify auth))))
 
+;;; Standard request response handling
+(cl-defmacro obs-websocket-def-request (fn-name (request-name response-var) args &body body)
+  "RESPONSE-VAR is a captured variable for the BODY callback."
+  (declare (indent 3))
+  (let ((data-args (remove 'callback args)))
+    `(cl-defun ,fn-name (&key ,@data-args callback)
+       (list ,request-name
+             ,@(cl-loop for arg in data-args
+                        for kw = (intern
+                                  (concat ":" (symbol-name arg)))
+                        nconc (list kw arg))
+             :callback (lambda (,response-var)
+                         ,@body
+                         (when callback
+                           (funcall callback ,response-var)))))))
+
+(obs-websocket-def-request obs-websocket--request-get-stream-status
+    ("GetStreamStatus" payload) ()
+  (let ((data (plist-get payload :responseData)))
+    (setq obs-websocket-streaming-p
+          (eq (plist-get data :outputActive) t))
+    (obs-websocket-update-mode-line)))
+
+(obs-websocket-def-request obs-websocket--request-get-record-status
+    ("GetRecordStatus" payload) ()
+  (let ((data (plist-get payload :responseData)))
+    (setq obs-websocket-recording-p
+          (eq (plist-get data :outputActive) t))
+    (obs-websocket-update-mode-line)))
+
+(obs-websocket-def-request obs-websocket--request-get-scene-list
+    ("GetSceneList" payload) ()
+  (map-let ((:currentProgramSceneName scene)
+            (:scenes scene-list))
+      (plist-get payload :responseData)
+    (setq obs-websocket-scene scene
+          obs-websocket-scene-list scene-list))
+  (obs-websocket-update-mode-line))
+
+(obs-websocket-def-request obs-websocket--request-get-profile-list
+    ("GetProfileList" payload) ()
+  (let ((data (plist-get payload :responseData)))
+    (setq obs-websocket-profile-name (plist-get data :currentProfileName))
+    (setq obs-websocket-profile-list (plist-get data :profiles))))
+
+(obs-websocket-def-request obs-websocket--request-get-scene-item-list
+    ("GetSceneItemList" payload) (sceneName)
+  (when-let* ((scene-items
+               (map-nested-elt payload '(:responseData :sceneItems))))
+    (setq obs-websocket-scene-item-list scene-items)))
+
 (defun obs-websocket-update-stream-status ()
   "Check stream status."
-  (obs-websocket-send-batch
-   `(("GetStreamStatus"
-      :callback
-      ,(lambda (payload)
-         (let ((data (plist-get payload :responseData)))
-           (setq obs-websocket-streaming-p
-                 (eq (plist-get data :outputActive) t))
-           (obs-websocket-update-mode-line)))))))
+  (apply #'obs-websocket-send
+         (obs-websocket--request-get-stream-status)))
 
 (defun obs-websocket-update-recording-status ()
   "Check recording status."
-  (obs-websocket-send-batch
-   `(("GetRecordStatus"
-      :callback
-      ,(lambda (payload)
-         (let ((data (plist-get payload :responseData)))
-           (setq obs-websocket-recording-p
-                 (eq (plist-get data :outputActive) t))
-           (obs-websocket-update-mode-line)))))))
+  (apply #'obs-websocket-send
+   (obs-websocket--request-get-record-status)))
 
 (defun obs-websocket-on-identified (&optional payload)
   "Handle OBS Identified response."
   ;; Even non-authentication requests will receive this event /
   ;; response. Let's run the initial information requests here.
-  (obs-websocket-get-stream-status
-   (lambda ()
-     (obs-websocket-get-record-status
-      (lambda ()
-        (obs-websocket-get-scene-list
-         (lambda ()
-           (obs-websocket-get-profile-list
-            (lambda ()
-              (obs-websocket-minor-mode 1))))))))))
+  (obs-websocket-send-batch
+   (list (obs-websocket--request-get-stream-status)
+         (obs-websocket--request-get-record-status)
+         (obs-websocket--request-get-scene-list)
+         (obs-websocket--request-get-profile-list
+          :callback (lambda (&optional _list)
+                      (obs-websocket-minor-mode 1))))))
 
 (defun obs-websocket-get-stream-status (&optional callback)
   "Check streaming status."
-  (obs-websocket-send "GetStreamStatus"
-                      :callback
-                      (lambda (payload)
-                        (let ((data (plist-get payload :responseData)))
-                          (setq obs-websocket-streaming-p
-                                (eq (plist-get data :outputActive) t))
-                          (obs-websocket-update-mode-line)
-                          (funcall (or callback 'ignore))))))
+  (apply #'obs-websocket-send
+         (obs-websocket--request-get-stream-status :callback callback)))
 
 (defun obs-websocket-get-record-status (&optional callback)
   "Check recording status."
-  (obs-websocket-send "GetRecordStatus"
-                      :callback
-                      (lambda (payload)
-                        (let ((data (plist-get payload :responseData)))
-                          (setq obs-websocket-recording-p
-                                (eq (plist-get data :outputActive) t))
-                          (obs-websocket-update-mode-line))
-                        (obs-websocket-get-scene-list)
-                        (funcall (or callback 'ignore)))))
+  (apply #'obs-websocket-send
+         (obs-websocket--request-get-record-status :callback callback)))
 
 (defun obs-websocket-get-scene-list (&optional callback)
   "Update the scene list."
-  (obs-websocket-send "GetSceneList"
-                      :callback
-                      (lambda (payload)
-                        (map-let ((:currentProgramSceneName scene)
-                                  (:scenes scene-list))
-                            (plist-get payload :responseData)
-                          (setq obs-websocket-scene scene
-                                obs-websocket-scene-list scene-list))
-                        (obs-websocket-update-mode-line)
-                        (funcall (or callback 'ignore)))))
+  (apply #'obs-websocket-send
+         (obs-websocket--request-get-scene-list :callback callback)))
 
 (defvar obs-websocket-profile-name nil "Profile name.")
 (defvar obs-websocket-profile-list nil "List of profiles.")
@@ -254,14 +270,8 @@ plist."
 (defun obs-websocket-get-profile-list (&optional callback)
   "Update `obs-websocket-profile-name' and `obs-websocket-profiles'.
 Call CALLBACK when finished."
-  (obs-websocket-send
-   "GetProfileList"
-   :callback
-   (lambda (payload)
-     (let ((data (plist-get payload :responseData)))
-       (setq obs-websocket-profile-name (plist-get data :currentProfileName))
-       (setq obs-websocket-profile-list (plist-get data :profiles)))
-     (funcall (or callback 'ignore)))))
+  (apply #'obs-websocket-send
+   (obs-websocket--request-get-profile-list :callback callback)))
 
 (defun obs-websocket-log-response (payload)
   (when obs-websocket-debug
@@ -471,23 +481,23 @@ Call CALLBACK when finished."
    "SetCurrentProfile"
    :profileName profile-name
    :callback
-   (lambda (payload)
+   (lambda (&optional _payload)
      (obs-websocket-get-profile-list callback))))
 
-(cl-defun obs-websocket-get-scene-item-list (&key sceneName callback)
+(cl-defun obs-websocket-get-scene-item-list
+    (&key (sceneName obs-websocket-scene) callback)
   "Get the scene item list for SCENENAME.
 Call CALLBACK with the list when finished."
-  (obs-websocket-send
-   "GetSceneItemList"
-   :sceneName (or sceneName obs-websocket-scene)
-   :callback
-   (lambda (payload)
-     (let ((data (plist-get payload :responseData)))
-       (unless sceneName
-         (setq obs-websocket-scene-item-list (plist-get data :sceneItems)))
-       (when callback
-         (funcall callback
-                  (plist-get data :sceneItems)))))))
+
+  (apply #'obs-websocket-send
+         (obs-websocket--request-get-scene-item-list
+          :sceneName sceneName
+          :callback
+          (lambda (payload)
+            (when callback
+              (let* ((data (plist-get payload :responseData))
+                     (sceneItems (plist-get data :eventData)))
+                (funcall callback sceneItems)))))))
 ;; (obs-websocket-get-scene-item-list :callback #'prin1)
 
 (defun obs-websocket-update-scene-item-list (payload)
@@ -497,9 +507,7 @@ Call CALLBACK with the list when finished."
      :callback
      (lambda (list)
        (setq obs-websocket-scene-item-list list))
-     :sceneName
-     (plist-get (plist-get payload :eventData)
-                :sceneName))))
+     :sceneName (map-nested-elt payload '(:eventData :sceneName)))))
 
 ;; We use a callback here because someday we may want to get the items in a different scene.
 (cl-defun obs-websocket-get-scene-item (&key sourceName sceneItemId callback)
