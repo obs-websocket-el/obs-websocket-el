@@ -497,6 +497,11 @@ Call CALLBACK with the list when finished."
                 (funcall callback sceneItems)))))))
 ;; (obs-websocket-get-scene-item-list :callback #'prin1)
 
+(defun obs-websocket--find-by-key (value key sequence &optional default)
+  (seq-find (lambda (o) (equal (plist-get o key) value))
+            sequence
+            default))
+
 (defun obs-websocket-update-scene-item-list (payload)
   "Update scene item list when the scene changes."
   (when (string= (plist-get payload :eventType) "CurrentProgramSceneChanged")
@@ -506,31 +511,37 @@ Call CALLBACK with the list when finished."
        (setq obs-websocket-scene-item-list list))
      :sceneName (map-nested-elt payload '(:eventData :sceneName)))))
 
+(cl-defun obs-websocket-find-scene (value &key (key :sceneId))
+  "Returns the first matching OBS scene where KEY is EQUAL to VALUE or
+NIL."
+  (obs-websocket--find-by-key value key obs-websocket-scene-list))
+
+(cl-defun obs-websocket-find-scene-item (value &key (key :sceneItemId))
+  "Returns the first matching OBS scene item where KEY is EQUAL to
+VALUE or NIL."
+  (obs-websocket--find-by-key value key obs-websocket-scene-item-list))
+
+(defun obs-websocket--find-best-scene-item (&optional sourceName sceneItemId)
+  (cond
+   ((consp sourceName) sourceName)
+   ((consp sceneItemId) sceneItemId)
+   (sceneItemId
+    (obs-websocket-find-scene-item sceneItemId :key :sceneItemId))
+   (sourceName
+    (obs-websocket-find-scene-item sourceName :key :sourceName))
+   (t
+    (message "Scene item %s not found (%s)" sourceName obs-websocket-scene-item-list)
+    nil)))
+
 ;; We use a callback here because someday we may want to get the items in a different scene.
 (cl-defun obs-websocket-get-scene-item (&key sourceName sceneItemId callback)
   "Call CALLBACK with the scene item object speficied by sourceName or sceneItemId."
   (let ((func (lambda ()
-                (funcall
-                 callback
-                 (or
-                  (cond
-                   ((and sourceName (listp sourceName)) sourceName)
-                   ((and sceneItemId (listp sceneItemId)) sceneItemId)
-                   ((integerp sceneItemId)
-                    (seq-find (lambda (o) (= (plist-get o :sceneItemId) sceneItem))
-                              obs-websocket-scene-item-list))
-                   ((stringp sourceName)
-                    (seq-find (lambda (o) (string= (plist-get o :sourceName) sourceName))
-                              obs-websocket-scene-item-list)))
-                  (message "Scene item %s not found (%s)" sourceName obs-websocket-scene-item-list)
-                  nil)))))
+                (funcall callback
+                         (obs-websocket--find-best-scene-item sourceName sceneItemId)))))
     (if obs-websocket-scene-item-list
         (funcall func)
-      (obs-websocket-get-scene-item-list
-       :callback
-       (lambda (list)
-         (setq obs-websocket-scene-item-list list)
-         (funcall func))))))
+      (obs-websocket-get-scene-item-list :callback func))))
 ;; (obs-websocket-get-scene-item :sourceName "Footer" :callback #'prin1)
 
 (cl-defun obs-websocket-get-scene-item-id (&key sourceName callback sceneItemId)
@@ -538,8 +549,9 @@ Call CALLBACK with the list when finished."
 Uses cached `obs-websocket-scene-item-list' if possible unless SKIP-CACHE is non-nil."
   (cond
    ((numberp sceneItemId) (funcall callback sceneItemId))
-   ((and (listp sourceName) (plist-get sourceName :sceneItemId))
-    (funcall callback (plist-get sourceName :sceneItemId)))
+   ((consp sourceName)
+    (when-let* ((item-id (plist-get sourceName :sceneItemId)))
+      (funcall callback item-id)))
    ((stringp sourceName)
     (obs-websocket-get-scene-item
      :sourceName sourceName
