@@ -477,12 +477,9 @@ Call CALLBACK when finished."
   "Change profile to PROFILE-NAME.
 Call CALLBACK when finished."
   (interactive (list (completing-read obs-websocket-profile-list)))
-  (obs-websocket-send
-   "SetCurrentProfile"
-   :profileName profile-name
-   :callback
-   (lambda (&optional _payload)
-     (obs-websocket-get-profile-list callback))))
+  (obs-websocket-send-batch
+   (list (list "SetCurrentProfile" :profileName profile-name)
+         (obs-websocket--request-get-profile-list :callback callback))))
 
 (cl-defun obs-websocket-get-scene-item-list
     (&key (sceneName obs-websocket-scene) callback)
