@@ -596,30 +596,28 @@ Enable if sceneItemEnabled is non-nil (and not `json-false') or disable otherwis
   (obs-websocket-get-scene-item-list
    :callback
    (lambda (list)
-     (setq obs-websocket-scene-item-list list)
-     (let ((item (seq-find (lambda (o) (string= (plist-get o :sourceName) sourceName))
-                           obs-websocket-scene-item-list)))
-       (obs-websocket-send
-        "SetSceneItemEnabled"
-        :sceneName obs-websocket-scene
-        :sceneItemId (plist-get item :sceneItemId)
-        :sceneItemEnabled (if (eq (plist-get item :sceneItemEnabled) :false)
-                              t
-                            json-false)
-        :callback (lambda (&rest payload)
-                    (obs-websocket-get-scene-item-list
-                     :callback
-                     (lambda (list)
-                       (setq obs-websocket-scene-item-list list)
-                       (setq item
-                             (seq-find (lambda (o) (string= (plist-get o :sourceName) sourceName))
-                                       obs-websocket-scene-item-list))
-                       (message "%s %s"
-                                (plist-get item :sourceName)
-                                (if (eq (plist-get item :sceneItemEnabled) :true)
-                                    "enabled"
-                                  "disabled")))
-                     :sceneName obs-websocket-scene)))))))
+     (let ((item (obs-websocket-find-scene-item sourceName :key :sourceName)))
+       (obs-websocket-send-batch
+        (list (list
+               "SetSceneItemEnabled"
+               :sceneName obs-websocket-scene
+               :sceneItemId (plist-get item :sceneItemId)
+               :sceneItemEnabled (if (eq (plist-get item :sceneItemEnabled) :false)
+                                     t
+                                   json-false))
+              (obs-websocket--request-get-scene-item-list
+               :sceneName obs-websocket-scene
+               :callback
+               (lambda (&rest _list)
+                 (let ((item
+                        (obs-websocket-find-scene-item sourceName
+                                                       :key :sourceName)))
+                   (message "%s %s"
+                            sourceName
+                            (if (eq (plist-get item :sceneItemEnabled) :true)
+                                "enabled"
+                              "disabled")))))))))))
+
 ;; (obs-websocket-toggle-scene-item-enabled :sourceName "Footer")
 
 (cl-defun obs-websocket-set-scene-item-transform (&key sceneItemId sourceName sceneItemTransform)
